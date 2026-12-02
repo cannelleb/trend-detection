@@ -1,0 +1,6 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "clusters", "runtimeExecutable": "python", "runtimeArgs": ["-m", "http.server", "8765", "-d", "data/clusters"], "port": 8765 }
+  ]
+}
