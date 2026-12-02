@@ -119,7 +119,11 @@ class JsonlStore:
                 except (json.JSONDecodeError, KeyError):
                     continue
 
+    def has(self, rec: VideoRecord) -> bool:
+        return (rec.video_id, rec.source) in self._seen
+
     def add(self, rec: VideoRecord) -> bool:
+        """À appeler APRÈS le téléchargement, pour que local_video_path soit écrit."""
         key = (rec.video_id, rec.source)
         if key in self._seen:
             return False

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
@@ -49,15 +50,33 @@ def sample_frames(video_path: str | Path, n: int) -> list[Image.Image]:
     return frames
 
 
-def extract_audio(video_path: str | Path, sr: int, max_s: int) -> np.ndarray | None:
-    """Audio mono float32 via ffmpeg (évite les soucis de codecs de librosa sur mp4)."""
-    with tempfile.NamedTemporaryFile(suffix=".wav") as tmp:
-        cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(video_path),
-               "-t", str(max_s), "-ac", "1", "-ar", str(sr), "-vn", tmp.name]
-        if subprocess.run(cmd).returncode != 0:
-            return None
+def find_ffmpeg() -> str | None:
+    """Binaire ffmpeg : PATH, sinon celui embarqué par imageio-ffmpeg s'il est installé."""
+    exe = shutil.which("ffmpeg")
+    if exe:
+        return exe
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def extract_audio(video_path: str | Path, sr: int, max_s: int, ffmpeg: str | None = "ffmpeg") -> np.ndarray | None:
+    """Audio mono float32 via ffmpeg (évite les soucis de codecs de librosa sur mp4).
+
+    TemporaryDirectory plutôt que NamedTemporaryFile : sous Windows un fichier
+    temporaire ouvert ne peut pas être réécrit par un autre processus (ffmpeg)."""
+    if not ffmpeg:
+        return None
+    with tempfile.TemporaryDirectory() as d:
+        wav = Path(d) / "audio.wav"
+        cmd = [ffmpeg, "-y", "-loglevel", "error", "-i", str(video_path),
+               "-t", str(max_s), "-ac", "1", "-ar", str(sr), "-vn", str(wav)]
+        if subprocess.run(cmd).returncode != 0 or not wav.exists():
+            return None  # ex. vidéo sans piste audio
         import librosa
-        y, _ = librosa.load(tmp.name, sr=sr, mono=True)
+        y, _ = librosa.load(str(wav), sr=sr, mono=True)
     return y if y.size else None
 
 
@@ -85,15 +104,19 @@ class MultimodalEmbedder:
         self.txt_model = SentenceTransformer(cfg.text_model, device=self.device)
         self.clap = ClapModel.from_pretrained(cfg.audio_model).to(self.device).eval()
         self.clap_proc = ClapProcessor.from_pretrained(cfg.audio_model)
+        self.ffmpeg = find_ffmpeg()
+        if not self.ffmpeg:
+            log.warning("ffmpeg introuvable : pas d'embedding audio ni de transcription "
+                        "(installer ffmpeg, ex. `winget install ffmpeg`, ou `pip install imageio-ffmpeg`).")
         self.whisper = None
-        if cfg.whisper_model:
+        if cfg.whisper_model and self.ffmpeg:
             try:
                 import whisper
                 self.whisper = whisper.load_model(cfg.whisper_model, device=self.device)
             except ImportError:
                 log.warning("openai-whisper non installé : pas de transcription.")
 
-        self.d_img = self.img_model.get_sentence_embedding_dimension() or 512
+        self.d_img = (getattr(self.img_model, "get_embedding_dimension", None) or self.img_model.get_sentence_embedding_dimension)() or 512
         self.d_aud = self.clap.config.projection_dim
 
     @staticmethod
@@ -117,37 +140,52 @@ class MultimodalEmbedder:
     def audio(self, wav: np.ndarray | None) -> np.ndarray:
         if wav is None:
             return np.zeros(self.d_aud, dtype=np.float32)
-        inputs = self.clap_proc(audios=wav, sampling_rate=self.cfg.audio_sr, return_tensors="pt").to(self.device)
-        emb = self.clap.get_audio_features(**inputs)[0].cpu().numpy()
+        inputs = self.clap_proc(audio=wav, sampling_rate=self.cfg.audio_sr, return_tensors="pt").to(self.device)
+        out = self.clap.get_audio_features(**inputs)
+        if not torch.is_tensor(out):  # transformers >= 5 renvoie un ModelOutput
+            out = out.pooler_output
+        emb = out[0].cpu().numpy()
         return self._l2(emb).astype(np.float32)
 
-    def transcribe(self, video_path: str) -> str | None:
-        if self.whisper is None:
+    def transcribe(self, wav: np.ndarray | None) -> str | None:
+        """Transcrit l'audio déjà extrait (évite que Whisper rappelle ffmpeg lui-même)."""
+        if self.whisper is None or wav is None:
             return None
         try:
-            return self.whisper.transcribe(str(video_path), fp16=self.device == "cuda")["text"].strip()
+            import librosa
+            wav16 = librosa.resample(wav, orig_sr=self.cfg.audio_sr, target_sr=16_000).astype(np.float32)
+            return self.whisper.transcribe(wav16, fp16=self.device == "cuda")["text"].strip() or None
         except Exception as e:  # noqa: BLE001
-            log.warning("Whisper a échoué sur %s : %s", video_path, e)
+            log.warning("Whisper a échoué : %s", e)
             return None
 
     def embed(self, meta: dict, w_vis: float = 1.0, w_txt: float = 1.0, w_aud: float = 1.0) -> dict:
         vp = meta["local_video_path"]
-        transcript = self.transcribe(vp)
+        wav = extract_audio(vp, self.cfg.audio_sr, self.cfg.max_audio_seconds, self.ffmpeg)
+        transcript = self.transcribe(wav)
         v = self.visual(vp)
         t = self.text(build_text(meta, transcript))
-        a = self.audio(extract_audio(vp, self.cfg.audio_sr, self.cfg.max_audio_seconds))
+        a = self.audio(wav)
         fused = np.concatenate([w_vis * v, w_txt * t, w_aud * a])
-        return {"visual": v, "text": t, "audio": a, "fused": self._l2(fused), "transcript": transcript}
+        return {"visual": v, "text": t, "audio": a, "fused": self._l2(fused), "transcript": transcript,
+                "has_visual": bool(v.any()), "has_text": bool(t.any()), "has_audio": bool(a.any())}
 
 
 # ---------------------------------------------------------------- pipeline
 def run_embeddings(meta_path: Path, cfg: EmbeddingConfig) -> pd.DataFrame:
     rows = [json.loads(l) for l in meta_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     # une vidéo peut apparaître dans plusieurs sources : on l'embed une seule fois
+    # fallback sur data/videos/<id>.mp4 si local_video_path n'a pas été renseigné
+    videos_dir = meta_path.parent / "videos"
     by_id = {}
     for r in rows:
-        if r.get("local_video_path") and Path(r["local_video_path"]).exists():
-            by_id.setdefault(r["video_id"], r)
+        p = r.get("local_video_path")
+        if not (p and Path(p).exists()):
+            p = videos_dir / f"{r['video_id']}.mp4"
+            if not p.exists():
+                continue
+            r = {**r, "local_video_path": str(p)}
+        by_id.setdefault(r["video_id"], r)
     log.info("%d vidéos à encoder", len(by_id))
 
     emb = MultimodalEmbedder(cfg)
@@ -166,6 +204,7 @@ def run_embeddings(meta_path: Path, cfg: EmbeddingConfig) -> pd.DataFrame:
             "music_id": meta.get("music_id"), "hashtags": meta.get("hashtags"),
             "create_time": meta.get("create_time"), "location_created": meta.get("location_created"),
             "play_count": meta.get("play_count"),
+            "has_visual": e["has_visual"], "has_text": e["has_text"], "has_audio": e["has_audio"],
         })
         if i % 10 == 0:
             log.info("%d/%d encodées", i, len(by_id))

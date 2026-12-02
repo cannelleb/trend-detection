@@ -10,6 +10,10 @@ Exemples :
   # Embeddings multimodaux sur tout ce qui a été scrapé
   python main.py embed --frames 8 --no-whisper
 
+  # Projection 2D + clustering des embeddings -> data/clusters/map.html
+  python main.py cluster
+  python main.py cluster --reducer pca --min-cluster-size 3 --k 5
+
   # Tout d'un coup
   python main.py all --backend selenium --hashtags dance
 """
@@ -53,9 +57,21 @@ def do_embed(a) -> None:
     print(f"{len(df)} vidéos encodées -> {cfg.output_dir}")
 
 
+def do_cluster(a) -> None:
+    from clustering import ClusterConfig, run_clustering
+
+    out = Path(a.out)
+    cfg = ClusterConfig(
+        emb_dir=out / "embeddings", meta_path=out / "metadata.jsonl", output_dir=out / "clusters",
+        reducer=a.reducer, min_cluster_size=a.min_cluster_size, k=a.k,
+    )
+    run_clustering(cfg)
+    print(f"Carte interactive -> {cfg.output_dir / 'map.html'}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Scraping TikTok + embeddings multimodaux")
-    p.add_argument("cmd", choices=["scrape", "embed", "all"])
+    p.add_argument("cmd", choices=["scrape", "embed", "cluster", "all"])
     p.add_argument("--backend", choices=["tiktokapi", "selenium"], default="tiktokapi")
     p.add_argument("--hashtags", nargs="*", default=["fyp", "trend", "dance"])
     p.add_argument("--search", nargs="*", default=[], help="requêtes (selenium)")
@@ -67,6 +83,10 @@ def main() -> None:
     p.add_argument("--frames", type=int, default=8)
     p.add_argument("--whisper", default="small")
     p.add_argument("--no-whisper", action="store_true")
+    p.add_argument("--reducer", choices=["auto", "umap", "tsne", "pca"], default="auto",
+                   help="projection 2D (auto = UMAP si installé, sinon t-SNE)")
+    p.add_argument("--min-cluster-size", type=int, default=None, help="HDBSCAN (défaut : auto)")
+    p.add_argument("--k", type=int, default=None, help="KMeans (défaut : choisi par silhouette)")
     p.add_argument("-v", "--verbose", action="store_true")
     a = p.parse_args()
 
@@ -78,6 +98,8 @@ def main() -> None:
         do_scrape(a)
     if a.cmd in ("embed", "all"):
         do_embed(a)
+    if a.cmd in ("cluster", "all"):
+        do_cluster(a)
 
 
 if __name__ == "__main__":

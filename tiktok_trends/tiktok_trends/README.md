@@ -81,6 +81,21 @@ python main.py embed --frames 8              # with Whisper transcription ("smal
 python main.py embed --frames 8 --no-whisper # faster
 ```
 
+### Visualization & clustering
+
+```bash
+python main.py cluster                                   # auto settings
+python main.py cluster --reducer pca --min-cluster-size 3 --k 5
+```
+
+For each modality (fused, visual, text, audio), videos are clustered in the original embedding space (PCA → KMeans with k picked by silhouette, and HDBSCAN, which also flags isolated videos as noise), then projected to 2D (UMAP if `umap-learn` is installed, else t-SNE) for display only. Outputs in `data/clusters/`:
+
+| File | Content |
+|---|---|
+| `map.html` | Interactive scatter plots (one tab per modality; color by HDBSCAN, KMeans, source, country or shared sound; hover shows description, hashtags, music, views). Self-contained, works offline |
+| `assignments.csv` | One row per video: 2D coordinates and cluster labels for each modality |
+| `summary.md` | Per-cluster description: top hashtags, shared sounds, countries, median views, date range, example captions |
+
 ### Full pipeline
 
 ```bash

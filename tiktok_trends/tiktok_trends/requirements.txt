@@ -17,4 +17,10 @@ sentence-transformers
 transformers
 librosa
 openai-whisper          # optionnel (transcription)
-# + binaire ffmpeg installé sur la machine (brew install ffmpeg / apt install ffmpeg)
+# + binaire ffmpeg (winget install ffmpeg / brew install ffmpeg / apt install ffmpeg)
+#   ou : pip install imageio-ffmpeg (ffmpeg embarqué). Sans ffmpeg : pas d'audio ni de transcription.
+
+# --- visualisation / clustering ---
+scikit-learn>=1.3       # HDBSCAN inclus
+plotly
+umap-learn              # optionnel : projection UMAP (sinon t-SNE)

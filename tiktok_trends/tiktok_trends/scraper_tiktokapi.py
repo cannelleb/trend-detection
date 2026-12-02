@@ -39,7 +39,7 @@ class TikTokApiScraper:
             log.warning("Parsing impossible (%s): %s", source, e)
             return None
 
-        if not self.store.add(rec):
+        if self.store.has(rec):
             return None
 
         if self.cfg.download_videos:
@@ -53,6 +53,7 @@ class TikTokApiScraper:
                     log.warning("Téléchargement échoué %s : %s", rec.video_id, e)
             else:
                 rec.local_video_path = str(path)
+        self.store.add(rec)
         log.info("[%s] %s | %s", source, rec.video_id, rec.description[:60])
         return rec
 

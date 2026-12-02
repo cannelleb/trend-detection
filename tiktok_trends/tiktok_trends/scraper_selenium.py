@@ -202,9 +202,10 @@ class SeleniumScraper:
             except (WebDriverException, json.JSONDecodeError) as e:
                 log.warning("Erreur sur %s : %s", url, e)
                 rec = None
-            if rec and self.store.add(rec):
+            if rec and not self.store.has(rec):
                 if self.cfg.download_videos:
                     self._download(rec)
+                self.store.add(rec)
                 out.append(rec)
                 log.info("[%s] %s | %s", source, rec.video_id, rec.description[:60])
             self._sleep()
