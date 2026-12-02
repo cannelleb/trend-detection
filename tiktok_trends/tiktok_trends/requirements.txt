@@ -1,0 +1,20 @@
+# --- scraping ---
+TikTokApi>=6.5          # puis : python -m playwright install chromium
+selenium>=4.15
+beautifulsoup4
+lxml
+requests
+undetected-chromedriver # optionnel, réduit les blocages Selenium
+
+# --- embeddings ---
+numpy
+pandas
+pyarrow
+opencv-python
+pillow
+torch
+sentence-transformers
+transformers
+librosa
+openai-whisper          # optionnel (transcription)
+# + binaire ffmpeg installé sur la machine (brew install ffmpeg / apt install ffmpeg)
