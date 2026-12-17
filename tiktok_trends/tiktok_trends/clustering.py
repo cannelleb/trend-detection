@@ -1,6 +1,7 @@
 """Visualisation 2D et clustering des embeddings.
 
-Pour chaque modalité (fused, visual, text, audio) :
+Pour chaque modalité (latent, fused, visual, text, audio) :
+  (latent = espace appris par l'autoencodeur de fusion.py, s'il a été entraîné)
   1. on retire les vidéos dont le vecteur est nul (modalité absente)
   2. CLUSTERING dans l'espace d'origine (vecteurs L2-normalisés => euclidien ~ cosinus),
      après une PCA légère pour débruiter :
@@ -34,7 +35,7 @@ from sklearn.preprocessing import normalize
 
 log = logging.getLogger(__name__)
 
-MODALITIES = ("fused", "visual", "text", "audio")
+MODALITIES = ("latent", "fused", "visual", "text", "audio")
 
 
 @dataclass
@@ -79,6 +80,8 @@ def load_data(cfg: ClusterConfig) -> tuple[pd.DataFrame, dict[str, np.ndarray]]:
             if len(X) != len(idx):
                 log.warning("%s : %d lignes vs %d dans l'index, ignoré", f.name, len(X), len(idx))
                 continue
+            if m == "latent" and f.stat().st_mtime < (cfg.emb_dir / "index.parquet").stat().st_mtime:
+                log.warning("latent.npy est plus ancien que les embeddings : relancer `main.py fuse`.")
             embs[m] = X
     return idx, embs
 

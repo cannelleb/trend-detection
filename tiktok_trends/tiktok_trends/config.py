@@ -35,11 +35,13 @@ class ScraperConfig:
 
     # --- Stockage ---
     output_dir: Path = Path("data")
-    download_videos: bool = True
+    download_videos: bool = True      # False = métadonnées seulement (pas d'embedding possible)
+    keep_videos: bool = False         # False = chaque mp4 va dans un dossier temporaire et est
+                                      # supprimé dès qu'il est encodé : rien de lourd ne reste sur le disque
 
     @property
     def videos_dir(self) -> Path:
-        return self.output_dir / "videos"
+        return self.output_dir / ("videos" if self.keep_videos else ".tmp_videos")
 
     @property
     def meta_path(self) -> Path:

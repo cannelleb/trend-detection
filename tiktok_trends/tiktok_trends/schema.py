@@ -104,6 +104,20 @@ def record_from_item_struct(item: dict[str, Any], source: str, backend: str) -> 
     )
 
 
+def hand_off(rec: VideoRecord, sink, keep_videos: bool) -> None:
+    """Passe la vidéo téléchargée à l'encodeur (sink), puis la supprime si on ne garde pas les vidéos.
+
+    sink(meta: dict, video_path) encode la vidéo ; None = pas d'encodage à la volée."""
+    path = rec.local_video_path
+    if not path:
+        return
+    if sink is not None:
+        sink(json.loads(rec.to_json()), path)
+    if not keep_videos:
+        Path(path).unlink(missing_ok=True)
+        rec.local_video_path = None
+
+
 class JsonlStore:
     """Stockage append-only, dédupliqué sur video_id + source."""
 

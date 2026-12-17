@@ -20,6 +20,7 @@ import json
 import logging
 import random
 import re
+import shutil
 import time
 from urllib.parse import quote
 
@@ -32,7 +33,7 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.support.ui import WebDriverWait
 
 from config import ScraperConfig
-from schema import JsonlStore, VideoRecord, record_from_item_struct
+from schema import JsonlStore, VideoRecord, hand_off, record_from_item_struct
 
 log = logging.getLogger(__name__)
 
@@ -78,8 +79,9 @@ def _common_options(opts, cfg: ScraperConfig) -> None:
 
 
 class SeleniumScraper:
-    def __init__(self, cfg: ScraperConfig):
+    def __init__(self, cfg: ScraperConfig, sink=None):
         self.cfg = cfg
+        self.sink = sink  # encodeur appelé sur chaque vidéo téléchargée (StreamingEmbedder)
         cfg.ensure_dirs()
         self.store = JsonlStore(cfg.meta_path)
         self.driver = build_driver(cfg)
@@ -203,8 +205,10 @@ class SeleniumScraper:
                 log.warning("Erreur sur %s : %s", url, e)
                 rec = None
             if rec and not self.store.has(rec):
-                if self.cfg.download_videos:
+                # vidéo déjà encodée (trouvée via une autre source) : inutile de la retélécharger
+                if self.cfg.download_videos and not (self.sink and self.sink.has(rec.video_id)):
                     self._download(rec)
+                    hand_off(rec, self.sink, self.cfg.keep_videos)
                 self.store.add(rec)
                 out.append(rec)
                 log.info("[%s] %s | %s", source, rec.video_id, rec.description[:60])
@@ -241,9 +245,11 @@ class SeleniumScraper:
                 out += self.scrape_search(q)
         finally:
             self.driver.quit()
+            if not self.cfg.keep_videos:
+                shutil.rmtree(self.cfg.videos_dir, ignore_errors=True)
         log.info("Selenium : %d nouvelles vidéos", len(out))
         return out
 
 
-def scrape(cfg: ScraperConfig) -> list[VideoRecord]:
-    return SeleniumScraper(cfg).run()
+def scrape(cfg: ScraperConfig, sink=None) -> list[VideoRecord]:
+    return SeleniumScraper(cfg, sink).run()

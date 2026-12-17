@@ -172,7 +172,118 @@ class MultimodalEmbedder:
 
 
 # ---------------------------------------------------------------- pipeline
+VECTOR_KEYS = ("visual", "text", "audio", "fused")
+
+
+class EmbeddingStore:
+    """Embeddings sur disque (data/embeddings/), qu'on peut compléter vidéo par vidéo.
+
+    Recharge ce qui existe déjà : une vidéo encodée une fois n'est plus jamais
+    retéléchargée ni ré-encodée (sauf si on la repasse explicitement à `add`,
+    qui remplace alors sa ligne)."""
+
+    def __init__(self, out_dir: Path):
+        self.dir = Path(out_dir)
+        self.rows: list[dict] = []
+        self.vecs: dict[str, list[np.ndarray]] = {k: [] for k in VECTOR_KEYS}
+        idx_path = self.dir / "index.parquet"
+        if idx_path.exists():
+            df = pd.read_parquet(idx_path)
+            arrays = {k: np.load(self.dir / f"{k}.npy") for k in VECTOR_KEYS if (self.dir / f"{k}.npy").exists()}
+            if len(df) and len(arrays) == len(VECTOR_KEYS) and all(len(a) == len(df) for a in arrays.values()):
+                self.rows = df.to_dict("records")
+                for k, a in arrays.items():
+                    self.vecs[k] = list(a)
+            elif len(df):
+                log.warning("Embeddings existants incohérents dans %s : on repart de zéro.", self.dir)
+        self._pos = {r["video_id"]: i for i, r in enumerate(self.rows)}
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def has(self, video_id: str) -> bool:
+        return video_id in self._pos
+
+    def add(self, meta: dict, e: dict) -> None:
+        vid = meta["video_id"]
+        row = {
+            "video_id": vid, "transcript": e["transcript"],
+            "music_id": meta.get("music_id"), "hashtags": meta.get("hashtags"),
+            "create_time": meta.get("create_time"), "location_created": meta.get("location_created"),
+            "play_count": meta.get("play_count"),
+            "has_visual": e["has_visual"], "has_text": e["has_text"], "has_audio": e["has_audio"],
+        }
+        i = self._pos.get(vid)
+        if i is None:
+            self._pos[vid] = len(self.rows)
+            self.rows.append(row)
+            for k in VECTOR_KEYS:
+                self.vecs[k].append(e[k])
+        else:
+            self.rows[i] = row
+            for k in VECTOR_KEYS:
+                self.vecs[k][i] = e[k]
+
+    def save(self) -> None:
+        """Écrit d'abord des fichiers temporaires puis les renomme : un arrêt en
+        plein milieu ne laisse jamais des fichiers .npy et un index désalignés."""
+        if not self.rows:
+            return
+        self.dir.mkdir(parents=True, exist_ok=True)
+        tmp = {}
+        for k in VECTOR_KEYS:
+            t = self.dir / f"{k}.npy.tmp"
+            with t.open("wb") as f:
+                np.save(f, np.stack(self.vecs[k]).astype(np.float32))
+            tmp[t] = self.dir / f"{k}.npy"
+        df = pd.DataFrame(self.rows)
+        df["row"] = range(len(df))
+        t = self.dir / "index.parquet.tmp"
+        df.to_parquet(t, index=False)
+        tmp[t] = self.dir / "index.parquet"
+        for src, dst in tmp.items():
+            src.replace(dst)
+
+
+class StreamingEmbedder:
+    """Encode chaque vidéo pendant le scraping, juste après son téléchargement.
+
+    Le scraper l'appelle avec le fichier vidéo temporaire, puis supprime ce fichier :
+    seuls les métadonnées et les vecteurs restent sur le disque."""
+
+    def __init__(self, cfg: EmbeddingConfig, save_every: int = 25):
+        self.store = EmbeddingStore(cfg.output_dir)
+        self.embedder = MultimodalEmbedder(cfg)
+        self.save_every = save_every
+        self.n_new = 0
+        log.info("Encodage à la volée : %d vidéos déjà encodées seront ignorées.", len(self.store))
+
+    def has(self, video_id: str) -> bool:
+        return self.store.has(video_id)
+
+    def __call__(self, meta: dict, video_path: str | Path) -> bool:
+        try:
+            e = self.embedder.embed({**meta, "local_video_path": str(video_path)})
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Échec embedding %s : %s", meta.get("video_id"), ex)
+            return False
+        self.store.add(meta, e)
+        self.n_new += 1
+        if self.n_new % self.save_every == 0:
+            self.store.save()
+            log.info("%d nouvelles vidéos encodées (%d au total), sauvegardé.", self.n_new, len(self.store))
+        return True
+
+    def close(self) -> None:
+        self.store.save()
+        log.info("%d nouvelles vidéos encodées, %d au total dans %s", self.n_new, len(self.store), self.store.dir)
+
+
 def run_embeddings(meta_path: Path, cfg: EmbeddingConfig) -> pd.DataFrame:
+    """Encode les vidéos présentes sur le disque (mode --keep-videos).
+
+    Les vidéos déjà encodées mais dont le fichier n'existe plus (encodées à la
+    volée pendant le scraping) gardent leurs vecteurs."""
     rows = [json.loads(l) for l in meta_path.read_text(encoding="utf-8").splitlines() if l.strip()]
     # une vidéo peut apparaître dans plusieurs sources : on l'embed une seule fois
     # fallback sur data/videos/<id>.mp4 si local_video_path n'a pas été renseigné
@@ -188,32 +299,16 @@ def run_embeddings(meta_path: Path, cfg: EmbeddingConfig) -> pd.DataFrame:
         by_id.setdefault(r["video_id"], r)
     log.info("%d vidéos à encoder", len(by_id))
 
+    store = EmbeddingStore(cfg.output_dir)
     emb = MultimodalEmbedder(cfg)
-    out = {k: [] for k in ("visual", "text", "audio", "fused")}
-    index = []
     for i, (vid, meta) in enumerate(by_id.items(), 1):
         try:
-            e = emb.embed(meta)
+            store.add(meta, emb.embed(meta))
         except Exception as ex:  # noqa: BLE001
             log.warning("Échec embedding %s : %s", vid, ex)
             continue
-        for k in out:
-            out[k].append(e[k])
-        index.append({
-            "video_id": vid, "row": len(index), "transcript": e["transcript"],
-            "music_id": meta.get("music_id"), "hashtags": meta.get("hashtags"),
-            "create_time": meta.get("create_time"), "location_created": meta.get("location_created"),
-            "play_count": meta.get("play_count"),
-            "has_visual": e["has_visual"], "has_text": e["has_text"], "has_audio": e["has_audio"],
-        })
         if i % 10 == 0:
             log.info("%d/%d encodées", i, len(by_id))
-
-    cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    for k, v in out.items():
-        if v:
-            np.save(cfg.output_dir / f"{k}.npy", np.stack(v))
-    df = pd.DataFrame(index)
-    df.to_parquet(cfg.output_dir / "index.parquet", index=False)
-    log.info("Embeddings sauvegardés dans %s", cfg.output_dir)
-    return df
+    store.save()
+    log.info("Embeddings sauvegardés dans %s (%d vidéos)", cfg.output_dir, len(store))
+    return pd.DataFrame(store.rows)

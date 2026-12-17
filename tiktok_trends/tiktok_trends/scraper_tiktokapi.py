@@ -14,18 +14,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import shutil
 
 from TikTokApi import TikTokApi
 
 from config import ScraperConfig
-from schema import JsonlStore, VideoRecord, record_from_item_struct
+from schema import JsonlStore, VideoRecord, hand_off, record_from_item_struct
 
 log = logging.getLogger(__name__)
 
 
 class TikTokApiScraper:
-    def __init__(self, cfg: ScraperConfig):
+    def __init__(self, cfg: ScraperConfig, sink=None):
         self.cfg = cfg
+        self.sink = sink  # encodeur appelé sur chaque vidéo téléchargée (StreamingEmbedder)
         cfg.ensure_dirs()
         self.store = JsonlStore(cfg.meta_path)
 
@@ -42,7 +44,8 @@ class TikTokApiScraper:
         if self.store.has(rec):
             return None
 
-        if self.cfg.download_videos:
+        # vidéo déjà encodée (trouvée via une autre source) : inutile de la retélécharger
+        if self.cfg.download_videos and not (self.sink and self.sink.has(rec.video_id)):
             path = self.cfg.videos_dir / f"{rec.video_id}.mp4"
             if not path.exists():
                 try:
@@ -53,6 +56,7 @@ class TikTokApiScraper:
                     log.warning("Téléchargement échoué %s : %s", rec.video_id, e)
             else:
                 rec.local_video_path = str(path)
+            hand_off(rec, self.sink, self.cfg.keep_videos)
         self.store.add(rec)
         log.info("[%s] %s | %s", source, rec.video_id, rec.description[:60])
         return rec
@@ -91,5 +95,9 @@ class TikTokApiScraper:
         return out
 
 
-def scrape(cfg: ScraperConfig) -> list[VideoRecord]:
-    return asyncio.run(TikTokApiScraper(cfg).run())
+def scrape(cfg: ScraperConfig, sink=None) -> list[VideoRecord]:
+    try:
+        return asyncio.run(TikTokApiScraper(cfg, sink).run())
+    finally:
+        if not cfg.keep_videos:
+            shutil.rmtree(cfg.videos_dir, ignore_errors=True)
