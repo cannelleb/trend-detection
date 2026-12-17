@@ -131,7 +131,7 @@ For each modality (latent, fused, visual, text, audio), videos are clustered in 
 
 | File | Content |
 |---|---|
-| `map.html` | Interactive scatter plots (one tab per modality; color by HDBSCAN, KMeans, source, country or shared sound; hover shows description, hashtags, music, views). Self-contained, works offline |
+| `map.html` | Interactive sca'"éerztter plots (one tab per modality; color by HDBSCAN, KMeans, source, country or shared sound; hover shows description, hashtags, music, views). Self-contained, works offline |
 | `assignments.csv` | One row per video: 2D coordinates and cluster labels for each modality |
 | `summary.md` | Per-cluster description: top hashtags, shared sounds, countries, median views, date range, example captions |
 
